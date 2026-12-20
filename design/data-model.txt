@@ -100,7 +100,7 @@ Vault := {
 
 // Stored in local.sqlite
 VaultKey := {
-    uid: VaultUid // 32-byte random, unique vault identifier
+    uid: VaultKeyUid // 32-byte random identifier independent of the key
     vault_id: Vault.id
 }
 
