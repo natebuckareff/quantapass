@@ -1,39 +1,46 @@
 // Account authentication
 // Run once after authenticate_device(). Keep the same I/R roles.
 // Both sides select the same account UID locally.
-// Each side selects its own SecretKey for that account before receiving a UID.
+// Each caller supplies its Secret Key before receiving the peer's version or UID.
 
 account_proof(secret_key: SecretKey, session_uid: Bytes, role: Bytes) -> Bytes {
-  use libsodium_rs::crypto_generichash::blake2b
   input =
     || b"QuantaPass/account-authentication"
     || u32_be(QK_VERSION)
     || secret_key.account_uid
+    || u64_be(secret_key.version)
     || secret_key.uid
     || session_uid
     || role
-  return try blake2b::hash_with_key(input, secret_key.key, 32)
+  return try keyed_hash(secret_key.key, input)
 }
 
 // session_uid, i_to_r and r_to_i come from authenticate_device().
 // Arrows show plaintext carried inside the encrypted device session.
-// Each message is exactly 64 bytes before encryption (32-byte UID and proof).
-// Use verify_equal() from device-handshake.txt. All errors propagate.
+// Success: 8-byte version || 32-byte UID || 32-byte proof. All fields encrypted.
+// v_i and v_r are the senders' local key versions. Compare after decryption,
+// before checking UID or proof. A mismatch reply carries only R's version.
 
 authenticate_account(account_uid: AccountUid, secret_key: SecretKey, session_uid: Bytes) {
   if secret_key.account_uid != account_uid {
     return error AuthenticationFailed
   }
+  v = u64_be(secret_key.version)
 
   I: uid_i = secret_key.uid
   I: proof_i = account_proof(secret_key, session_uid, b"initiator")
-  I -> R: uid_i || proof_i
+  I -> R: v_i || uid_i || proof_i
+  R: if v_i != v {
+    R -> I: v_r
+    return error SecretKeyVersionMismatch
+  }
 
   R: verify_equal(uid_i, secret_key.uid)
   R: verify_equal(proof_i, account_proof(secret_key, session_uid, b"initiator"))
   R: uid_r = secret_key.uid
   R: proof_r = account_proof(secret_key, session_uid, b"responder")
-  R -> I: uid_r || proof_r
+  R -> I: v_r || uid_r || proof_r
+  I: if v_r != v { return error SecretKeyVersionMismatch }
 
   I: verify_equal(uid_r, secret_key.uid)
   I: verify_equal(proof_r, account_proof(secret_key, session_uid, b"responder"))
@@ -41,5 +48,6 @@ authenticate_account(account_uid: AccountUid, secret_key: SecretKey, session_uid
 
 // R accepts after verifying I and sending its proof. I accepts after verifying R.
 // Acceptance authorizes the peer only for this account on this session.
-// Reject malformed or unexpected messages. On failure close the session
-// with AuthenticationFailed. Never process account data before acceptance.
+// Reject malformed or unexpected messages, including a matching version alone.
+// Close on failure. Preserve SecretKeyVersionMismatch,
+// otherwise return AuthenticationFailed. Never process account data before acceptance.
