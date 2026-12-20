@@ -42,7 +42,7 @@ RecoveryKit := {
     qk_version: Int
     account_uid: Account.uid
     identities: UserIdentity[] // user identities that may perform recovery
-    recovery_key: Bytes        // 32-byte key
+    recovery_key: Bytes        // random_bytes(32)
 }
 
 // Stored in local.sqlite
@@ -52,12 +52,12 @@ AccountPassword := {
 }
 
 // Stored in secret.sqlite
-// See cryptography.txt for hash()
+// Generate each new Secret Key independently.
 SecretKey := {
     uid: SecretKeyUid // hash(SecretKey.key)
     account_uid: Account.uid
     version: Int // starts at 0, increments for each Secret Key change
-    key: Bytes   // 32-byte key
+    key: Bytes   // random_bytes(32)
 }
 
 // Stored in local.sqlite
@@ -99,6 +99,7 @@ Vault := {
 }
 
 // Stored in local.sqlite
+// Generate the Vault Key with random_bytes(32). Store only encrypted copies.
 VaultKey := {
     uid: VaultKeyUid // 32-byte random identifier independent of the key
     vault_id: Vault.id
