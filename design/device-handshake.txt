@@ -32,9 +32,13 @@ check_device(public_key: PublicKey, local_uid: DeviceUid, expected: Option<Devic
 // Each side supplies its own DeviceKey and expected remote UID (None for LINK).
 // sk_i, sk_r stay local. pk_i, pk_r are the corresponding 1216-byte public keys.
 // UIDs are raw 32-byte hashes. Evaluate shared expressions as inputs arrive.
-// Reject unsupported versions and modes. Never fall back from AUTH to LINK.
+// version_i and version_r are each sender's local version. Check the first
+// 4 bytes before parsing the rest, including a version-only mismatch reply.
+// On mismatch both abort with VersionMismatch. Never negotiate or downgrade.
+// Reject unsupported modes. Never fall back from AUTH to LINK.
 
 device_handshake(mode: Bytes, device: DeviceKey, expected: Option<DeviceUid>) {
+  if device.qk_version != QK_VERSION { return error VersionMismatch }
   version = u32_be(QK_VERSION)
   local_pk = derive_public_key(device.private_key)
   local_uid = hash(local_pk)
@@ -50,12 +54,17 @@ device_handshake(mode: Bytes, device: DeviceKey, expected: Option<DeviceUid>) {
   }
 
   I: (sk_e, pk_e) = generate_keypair()
-  I -> R: version || pk_e
+  I -> R: version_i || pk_e
+  R: if version_i != version {
+    R -> I: version_r
+    return error VersionMismatch
+  }
 
   R: (ct_e, e) = encapsulate(pk_e)
   t1 = hash(context || pk_e || ct_e)
   R: box_r = encrypt(derive(e, b"key-r", t1), pk_r, t1)
-  R -> I: ct_e || box_r
+  R -> I: version_r || ct_e || box_r
+  I: if version_r != version { return error VersionMismatch }
 
   I: e = decapsulate(ct_e, sk_e)
   I: pk_r = decrypt(derive(e, b"key-r", t1), box_r, t1)
@@ -83,7 +92,7 @@ device_handshake(mode: Bytes, device: DeviceKey, expected: Option<DeviceUid>) {
   R: verify_equal(proof_i, derive(root, b"proof-i", t4))
   session_uid = hash(t4 || proof_i)
   return {
-    session_uid, uid_i, uid_r,
+    qk_version: QK_VERSION, session_uid, uid_i, uid_r,
     i_to_r: derive(root, b"traffic-i-r", session_uid),
     r_to_i: derive(root, b"traffic-r-i", session_uid)
   }
@@ -92,5 +101,5 @@ device_handshake(mode: Bytes, device: DeviceKey, expected: Option<DeviceUid>) {
 // I returns after verifying proof_r and sending proof_i. R verifies proof_i first.
 // Only the calling protocol may use the returned session until it accepts.
 // All operations propagate errors. Reject malformed or unexpected messages.
-// On failure abort with AuthenticationFailed and discard session state.
+// Discard state on failure. Preserve VersionMismatch, otherwise return AuthenticationFailed.
 // Erase ephemeral private keys, shared secrets and root after last use.

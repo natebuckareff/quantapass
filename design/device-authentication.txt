@@ -4,6 +4,7 @@
 // Trust storage and discovery are out of scope.
 
 authenticate_device(device: DeviceKey, expected: DeviceUid) {
+  if device.qk_version != QK_VERSION { return error VersionMismatch }
   if !is_trusted_device(expected) {
     return error AuthenticationFailed
   }

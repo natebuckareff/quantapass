@@ -21,7 +21,9 @@ account_proof(secret_key: SecretKey, session_uid: Bytes, role: Bytes) -> Bytes {
 // v_i and v_r are the senders' local key versions. Compare after decryption,
 // before checking UID or proof. A mismatch reply carries only R's version.
 
-authenticate_account(account_uid: AccountUid, secret_key: SecretKey, session_uid: Bytes) {
+authenticate_account(account_uid: AccountUid, secret_key: SecretKey, session: DeviceSession) {
+  if session.qk_version != QK_VERSION { return error VersionMismatch }
+  session_uid = session.session_uid
   if secret_key.account_uid != account_uid {
     return error AuthenticationFailed
   }
@@ -49,5 +51,5 @@ authenticate_account(account_uid: AccountUid, secret_key: SecretKey, session_uid
 // R accepts after verifying I and sending its proof. I accepts after verifying R.
 // Acceptance authorizes the peer only for this account on this session.
 // Reject malformed or unexpected messages, including a matching version alone.
-// Close on failure. Preserve SecretKeyVersionMismatch,
+// Close on failure. Preserve VersionMismatch and SecretKeyVersionMismatch,
 // otherwise return AuthenticationFailed. Never process account data before acceptance.

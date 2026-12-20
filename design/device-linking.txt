@@ -23,7 +23,8 @@ commit(session_uid: Bytes, role: Bytes, nonce: Bytes) -> Bytes {
 // Both commitments are fixed before either 32-byte nonce is revealed.
 
 link_device(device: DeviceKey) {
-  session = device_handshake(LINK, device, None)
+  // Propagate VersionMismatch from the handshake before committing or displaying a grid.
+  session = try device_handshake(LINK, device, None)
   sid = session.session_uid
   I: n_i = random_bytes(32)
   R: n_r = random_bytes(32)
