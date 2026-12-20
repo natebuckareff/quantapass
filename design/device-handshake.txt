@@ -36,9 +36,10 @@ check_device(public_key: PublicKey, local_uid: DeviceUid, expected: Option<Devic
 
 device_handshake(mode: Bytes, device: DeviceKey, expected: Option<DeviceUid>) {
   version = u32_be(QK_VERSION)
-  local_uid = get_device_uid(device)
-  I: uid_i = local_uid
-  R: uid_r = local_uid
+  local_pk = derive_public_key(device.private_key)
+  local_uid = hash(local_pk)
+  I: (sk_i, pk_i, uid_i) = (device.private_key, local_pk, local_uid)
+  R: (sk_r, pk_r, uid_r) = (device.private_key, local_pk, local_uid)
   context = b"QuantaPass/device" || version || mode
   if mode == AUTH {
     require(expected != None)
