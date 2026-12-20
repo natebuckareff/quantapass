@@ -1,0 +1,70 @@
+// All cryptographic operations use libsodium-rs. Errors propagate.
+// Decode Base62 UIDs to 32 raw bytes before concatenation.
+// u32_be and u64_be encode unsigned integers in 4 and 8 big-endian bytes.
+
+use libsodium_rs::crypto_generichash::blake2b
+use libsodium_rs::crypto_kem::xwing
+use libsodium_rs::crypto_aead::xchacha20poly1305 as aead
+use libsodium_rs::crypto_pwhash::argon2id
+
+QK_VERSION = 0
+ARGON2ID_MEMORY_COST = 256 * 1024 * 1024 // 256 MiB
+
+random_bytes(size: Int) -> Bytes {
+  return libsodium_rs::random::bytes(size)
+}
+
+hash(input: Bytes) -> Bytes {
+  return try blake2b::hash(input, 32)
+}
+
+keyed_hash(key: Bytes, input: Bytes) -> Bytes {
+  return try blake2b::hash_with_key(input, key, 32)
+}
+
+verify_equal(received: Bytes, expected: Bytes) {
+  if !libsodium_rs::utils::memcmp(received, expected) {
+    return error AuthenticationFailed
+  }
+}
+
+generate_keypair() -> (PrivateKey, PublicKey) {
+  pair = try xwing::KeyPair::generate()
+  return (pair.secret_key.as_bytes(), pair.public_key.as_bytes())
+}
+
+derive_public_key(private_key: PrivateKey) -> PublicKey {
+  pair = try xwing::KeyPair::from_seed(private_key)
+  return pair.public_key.as_bytes()
+}
+
+// Each encapsulation uses fresh randomness. Never send a shared secret.
+encapsulate(public_key: PublicKey) -> (Ciphertext[1120], SharedSecret[32]) {
+  return try xwing::encapsulate(public_key)
+}
+
+decapsulate(ciphertext: Ciphertext[1120], private_key: PrivateKey) -> SharedSecret[32] {
+  return try xwing::decapsulate(ciphertext, private_key)
+}
+
+// XChaCha20-Poly1305, 32-byte key. Layout: nonce (24 bytes) || ciphertext || tag (16 bytes)
+encrypt(key: Bytes, plaintext: Bytes, aad: Bytes) -> Bytes {
+  nonce = random_bytes(24)
+  ciphertext_and_tag = try aead::encrypt(plaintext, Some(aad), nonce, key)
+  return nonce || ciphertext_and_tag
+}
+
+// Reject malformed input or failed authentication without returning plaintext.
+decrypt(key: Bytes, encrypted: Bytes, aad: Bytes) -> Bytes {
+  if encrypted.len() < 40 {
+    return error InvalidCiphertext
+  }
+  nonce = encrypted[0:24]
+  return try aead::decrypt(encrypted[24:], Some(aad), nonce, key)
+}
+
+derive_account_unlock_key(account_uid: AccountUid, account_password: String, secret_key: Bytes) -> AccountUnlockKey {
+  input = try keyed_hash(secret_key, account_password.as_bytes())
+  salt = account_uid[0:16]
+  return try argon2id::pwhash(32, input, salt, 3, ARGON2ID_MEMORY_COST)
+}

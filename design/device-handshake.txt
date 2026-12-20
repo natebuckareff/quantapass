@@ -1,0 +1,95 @@
+// Device handshake
+// I initiates, R responds. Transport is untrusted. Each selects mode locally.
+// AUTH pins both UIDs. LINK proves key possession pending visual verification.
+AUTH = b"\x01"
+LINK = b"\x02"
+
+// libsodium_rs::crypto_kem::xwing
+// Each encapsulation uses fresh randomness. Never send a shared secret.
+encapsulate(public_key: PublicKey) -> (Ciphertext[1120], SharedSecret[32])
+decapsulate(ciphertext: Ciphertext[1120], private_key: PrivateKey) -> SharedSecret[32]
+
+verify_equal(received: Bytes, expected: Bytes) {
+  if !libsodium_rs::utils::memcmp(received, expected) {
+    return error AuthenticationFailed
+  }
+}
+
+derive(key: Bytes, label: Bytes, context: Bytes) -> Bytes {
+  use libsodium_rs::crypto_generichash::blake2b
+  input = b"QuantaPass/device/" || label || b"\x00" || context
+  return try blake2b::hash_with_key(input, key, 32)
+}
+
+check_device(public_key: PublicKey, local_uid: DeviceUid, expected: Option<DeviceUid>) -> DeviceUid {
+  uid = try hash(public_key)
+  if uid == local_uid || (expected != None && uid != expected) {
+    return error AuthenticationFailed
+  }
+  return uid
+}
+
+// Each side supplies its own DeviceKey and expected remote UID (None for LINK).
+// sk_i, sk_r stay local. pk_i, pk_r are the corresponding 1216-byte public keys.
+// UIDs are raw 32-byte hashes. Evaluate shared expressions as inputs arrive.
+// Reject unsupported versions and modes. Never fall back from AUTH to LINK.
+
+device_handshake(mode: Bytes, device: DeviceKey, expected: Option<DeviceUid>) {
+  version = u32_be(QK_VERSION)
+  local_uid = get_device_uid(device)
+  I: uid_i = local_uid
+  R: uid_r = local_uid
+  context = b"QuantaPass/device" || version || mode
+  if mode == AUTH {
+    require(expected != None)
+    I: context = context || local_uid || expected
+    R: context = context || expected || local_uid
+  } else {
+    require(mode == LINK && expected == None)
+  }
+
+  I: (sk_e, pk_e) = generate_keypair()
+  I -> R: version || pk_e
+
+  R: (ct_e, e) = encapsulate(pk_e)
+  t1 = hash(context || pk_e || ct_e)
+  R: box_r = encrypt(derive(e, b"key-r", t1), pk_r, t1)
+  R -> I: ct_e || box_r
+
+  I: e = decapsulate(ct_e, sk_e)
+  I: pk_r = decrypt(derive(e, b"key-r", t1), box_r, t1)
+  I: uid_r = check_device(pk_r, local_uid, expected)
+  I: (ct_r, r) = encapsulate(pk_r)
+  t2 = hash(t1 || box_r)
+  I: box_i = encrypt(derive(e, b"key-i", t2), pk_i || ct_r, t2)
+  I -> R: box_i
+
+  R: pk_i || ct_r = decrypt(derive(e, b"key-i", t2), box_i, t2)
+  R: uid_i = check_device(pk_i, local_uid, expected)
+  R: r = decapsulate(ct_r, sk_r)
+  R: (ct_i, i) = encapsulate(pk_i)
+  t3 = hash(t2 || box_i || uid_i || uid_r || ct_i)
+  root = derive(e, b"root", r || i || t3)
+  R: proof_r = derive(root, b"proof-r", t3)
+  R -> I: ct_i || proof_r
+
+  I: i = decapsulate(ct_i, sk_i)
+  I: verify_equal(proof_r, derive(root, b"proof-r", t3))
+  t4 = hash(t3 || proof_r)
+  I: proof_i = derive(root, b"proof-i", t4)
+  I -> R: proof_i
+
+  R: verify_equal(proof_i, derive(root, b"proof-i", t4))
+  session_uid = hash(t4 || proof_i)
+  return {
+    session_uid, uid_i, uid_r,
+    i_to_r: derive(root, b"traffic-i-r", session_uid),
+    r_to_i: derive(root, b"traffic-r-i", session_uid)
+  }
+}
+
+// I returns after verifying proof_r and sending proof_i. R verifies proof_i first.
+// Only the calling protocol may use the returned session until it accepts.
+// All operations propagate errors. Reject malformed or unexpected messages.
+// On failure abort with AuthenticationFailed and discard session state.
+// Erase ephemeral private keys, shared secrets and root after last use.

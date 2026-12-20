@@ -1,0 +1,14 @@
+// Device authentication
+// Each side selects the expected remote device UID locally.
+// is_trusted_device() checks device trust established by link_device().
+// Trust storage and discovery are out of scope.
+
+authenticate_device(device: DeviceKey, expected: DeviceUid) {
+  if !is_trusted_device(expected) {
+    return error AuthenticationFailed
+  }
+  return try device_handshake(AUTH, device, expected)
+}
+
+// The session authenticates the expected device. Account access requires
+// authenticate_account() on this session with the same I/R roles.

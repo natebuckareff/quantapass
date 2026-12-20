@@ -1,0 +1,56 @@
+// Device linking
+// The user controls both displays. Neither device needs a known peer or account.
+// One explicit attempt per device. The relay only transports untrusted bytes.
+
+// QK v0. Indices 0..63, left to right, top to bottom.
+EMOJI = [
+  🐢 🍎 🚀 🌵 🎸 🐳 🔑 🍄
+  🦋 ⚽ 🌙 🚲 🐘 🍌 🔔 🏠
+  🐙 🌈 ✈️ 🍕 🦀 🎁 ⚓ 🥕
+  🐝 🌻 🚗 💎 🐧 🥁 🍉 🔨
+  🦉 🍓 ⏰ 🐍 👑 🌲 🎈 🐬
+  🦊 🍍 ☂️ 🚂 🐸 📷 🍩 🧲
+  🦒 🥑 ⛵ 🎲 🐌 🔥 🎧 🥨
+  🐫 🌽 🏆 🦷 🐞 📚 ⛄ 🥾
+]
+
+commit(session_uid: Bytes, role: Bytes, nonce: Bytes) -> Bytes {
+  return try hash(b"QuantaPass/link/commit" || session_uid || role || nonce)
+}
+
+// After the handshake arrows show plaintext encrypted and authenticated
+// with the session's directional traffic keys. Accept each message once.
+// Both commitments are fixed before either 32-byte nonce is revealed.
+
+link_device(device: DeviceKey) {
+  session = device_handshake(LINK, device, None)
+  sid = session.session_uid
+  I: n_i = random_bytes(32)
+  R: n_r = random_bytes(32)
+  I -> R: c_i = commit(sid, b"I", n_i)
+  R -> I: c_r = commit(sid, b"R", n_r)
+  I -> R: n_i
+  R: verify_equal(c_i, commit(sid, b"I", n_i))
+  R -> I: n_r
+  I: verify_equal(c_r, commit(sid, b"R", n_r))
+
+  digest = hash(b"QuantaPass/link/grid" || sid || n_i || n_r)
+  // Read the first 72 bits MSB first as twelve 6-bit indices.
+  grid = [EMOJI[index] for index in six_bit_groups(digest[0:9])]
+  display(grid, rows = 3, columns = 4)
+
+  I: require(user_confirms_match())
+  I -> R: b"approve-i" || digest
+  R: require(user_confirms_match())
+  R -> I: b"approve-r" || digest
+
+  I: trust_device(session.uid_r)
+  R: trust_device(session.uid_i)
+  close(session)
+}
+
+// Compare all 12 positions on both displays. Each side requires local approval
+// and the exact remote approval for its digest before storing the remote UID.
+// Reject malformed, duplicate or out-of-order messages. On error, mismatch,
+// cancellation or timeout discard pending state. Never retry automatically.
+// Discard linking keys on exit. Use authenticate_device() for subsequent sessions.

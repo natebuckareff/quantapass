@@ -1,0 +1,128 @@
+// All entities implicitly have an internal integer primary key  
+// Entities are immutable and tables are append-only, except where explicitly noted otherwise
+// Cross-database / public UIDs and values are base62 encoded
+// local.sqlite is written to normal app storage
+// secret.sqlite should be written to protected app storage
+// server.db is the backend API service database (specific database not specified here)
+
+// Stored in local.sqlite
+Account := {
+    uid: AccountUid // 32-byte random, unique account identifier
+}
+
+// Stored in server.db
+// Users may register with the server
+// User registration uses WorkOS
+UserAccount := {
+    account_uid: Account.uid
+}
+
+// Stored in server.db
+// Authenticates users to their registered accounts
+UserIdentity :=
+    | EmailAddress { account_uid: Account.uid, email: EmailAddress }
+    | PhoneNumber  { account_uid: Account.uid, phone_number: PhoneNumber }
+    | SshKey       { account_uid: Account.uid, public_key: SshPublicKey }
+
+// Stored in server.db
+// Secret Key rotation creates a new Recovery Kit and Recovery Payload
+RecoveryPayload := {
+    qk_version: Int
+    account_uid: Account.uid
+    recovery_kit_uid: RecoveryKit.uid
+    secret_key_uid: SecretKey.uid
+    secret_key_enc: Bytes // secret key encrypted to recovery key
+}
+
+// Stored externally, in a printed PDF or similar
+// Physical form has an empty space for the user to write their Account Password
+// RecoveryKey.identities[] is to remind the user how they can sign in
+RecoveryKit := {
+    uid: RecoveryKitUid // hash(RecoveryKit.recovery_key)
+    qk_version: Int
+    account_uid: Account.uid
+    identities: UserIdentity[] // user identities that may perform recovery
+    recovery_key: Bytes        // 32-byte key
+}
+
+// Stored in local.sqlite
+AccountPassword := {
+    account_id: Account.id
+    version: Int // starts at 0, increments for each password change
+}
+
+// Stored in secret.sqlite
+// See cryptography.txt for hash()
+SecretKey := {
+    uid: SecretKeyUid // hash(SecretKey.key)
+    account_uid: Account.uid
+    version: Int // starts at 0, increments for each Secret Key change
+    key: Bytes   // 32-byte key
+}
+
+// Stored in local.sqlite
+// Derivation metadata
+//
+// See cryptography.txt for:
+// * QK_VERSION
+// * derive_account_unlock_key()
+AccountUnlockKeyMeta := {
+    qk_version: Int
+    password_id: AccountPassword.id
+    secret_key_uid: SecretKey.uid
+}
+
+// Stored in secret.sqlite
+// One per logical device
+// Device UID = hash(derive_public_key(private_key))
+// Replacing the Device Key creates a new logical device
+DeviceKey := {
+    qk_version: Int
+    private_key: PrivateKey
+}
+
+// Updated in-place, not append-only
+// Stored in local.sqlite
+// Remote devices linked with this device
+Peer := {
+    device_uid: DeviceUid
+    is_trusted: Bool
+}
+
+// Stored in local.sqlite
+// Accounts, vaults, and devices may all use different QK versions
+// This allows migrating older vaults to newer versions, under the same account
+Vault := {
+    uid: VaultUid // 32-byte random, unique vault identifier
+    qk_version: Int
+    account_id: Account.id
+}
+
+// Stored in local.sqlite
+VaultKey := {
+    uid: VaultUid // 32-byte random, unique vault identifier
+    vault_id: Vault.id
+}
+
+// Stored in local.sqlite
+// Vault Key is encrypted to the Account Unlock Key
+// Vaults may have multiple encrypted keys, if an AUK changes, but the Vault Key does not
+// If a Vault Key is rolled over, an new VaultKey record is recorded
+//
+// See cryptography.txt for:
+// * encrypt()
+// * decrypt()
+EncryptedVaultKey := {
+    vault_key_id: VaultKey.id
+    unlock_key_id: AccountUnlockKeyMeta.id
+    vault_key_enc: Bytes
+}
+
+// Stored in local.sqlite
+// Vault secrets are encrypted to the Vault Key
+VaultSecret := {
+    uid: SecretUid // 32-byte random, unique secret identifier
+    version: Int  // starts at 0, increments whenever the secret changes
+    vault_key_id: VaultKey.id
+    secret_enc: Bytes // encrypted secret
+}
