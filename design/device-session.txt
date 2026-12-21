@@ -1,0 +1,66 @@
+// Device session
+// Each arrow after device_handshake() carries one encrypted record.
+// Reliable, ordered delivery per direction. Transport framing is out of scope.
+// Initialize once from the handshake result and local role. Never persist or resume.
+
+DeviceSession := {
+  qk_version: Int
+  session_uid: Bytes
+  uid_i: DeviceUid
+  uid_r: DeviceUid
+  i_to_r: Bytes
+  r_to_i: Bytes
+  role: I | R
+  send_sequence: Int = 0
+  receive_sequence: Int = 0
+}
+
+I_TO_R = b"\x00"
+R_TO_I = b"\x01"
+
+// QUIC varint (RFC 9000). QuantaPass requires the shortest encoding.
+// Top two bits select 1, 2, 4 or 8 bytes. Remaining bits are big-endian.
+varint(n: Int) -> Bytes {
+  if n < 0 || n >= (1 << 62) { return error SequenceExhausted }
+  if n < (1 << 6)  { return u8(n) }
+  if n < (1 << 14) { return u16_be(n | 0x4000) }
+  if n < (1 << 30) { return u32_be(n | 0x80000000) }
+  return u64_be(n | 0xc000000000000000)
+}
+
+message_aad(s: DeviceSession, direction: Bytes, sequence: Bytes) -> Bytes {
+  return b"QuantaPass/session" || u32_be(s.qk_version) || s.session_uid || direction || sequence
+}
+
+// Record: varint(sequence) || nonce || ciphertext || tag (see cryptography.txt).
+// Mutate session state in place. Serialize operations within each direction.
+send_message(s: DeviceSession, plaintext: Bytes) -> Bytes {
+  I: (key, direction) = (s.i_to_r, I_TO_R)
+  R: (key, direction) = (s.r_to_i, R_TO_I)
+  sequence = try varint(s.send_sequence)
+  encrypted = try encrypt(key, plaintext, message_aad(s, direction, sequence))
+  s.send_sequence += 1
+  return sequence || encrypted
+}
+
+receive_message(s: DeviceSession, record: Bytes) -> Bytes {
+  I: (key, direction) = (s.r_to_i, R_TO_I)
+  R: (key, direction) = (s.i_to_r, I_TO_R)
+  sequence = try varint(s.receive_sequence)
+  if !record.starts_with(sequence) { return error AuthenticationFailed }
+  encrypted = record[sequence.len():]
+  plaintext = try decrypt(key, encrypted, message_aad(s, direction, sequence))
+  s.receive_sequence += 1
+  return plaintext
+}
+
+close(session: DeviceSession) {
+  erase(session.i_to_r, session.r_to_i)
+  discard(session)
+}
+
+// Require an open session and qk_version == QK_VERSION before each operation.
+// On version mismatch close with VersionMismatch. On any send, receive or
+// transport failure close before propagating the error. Never skip or wrap.
+// Keep counters across protocol transitions. Only a new handshake resets them.
+// Transport closure alone does not establish completion of a protocol.
